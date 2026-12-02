@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { fixWithPatterns } from '../services/patterns';
 import { checkSections, organizeSections, normaliseSection, type SectionGuideInput } from '../services/organizer';
 import { resolveVisuals } from '../services/visuals';
+import { organizeWithBot, sectionKeyOf, type BotBlock } from '../services/bot-organizer';
 import { userAuthMiddleware } from '../middleware/user-auth';
 import type { Bindings } from '../types';
 
@@ -64,6 +65,61 @@ function readGuides(input: unknown): SectionGuideInput[] {
     });
   }
   return guides;
+}
+
+/**
+ * The document's editable blocks, with the section each one belongs to. The
+ * section key is derived from the nearest real heading (an h1 is the cover
+ * title, not a section), so a visual plan can anchor to a block that exists.
+ */
+function readBlocks(input: unknown): BotBlock[] {
+  if (!Array.isArray(input)) return [];
+  const blocks: BotBlock[] = [];
+  let sectionKey = '';
+  for (const raw of input.slice(0, 200)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const record = raw as Record<string, unknown>;
+    const id = String(record.id ?? '').slice(0, 120).trim();
+    const type = String(record.type ?? '').slice(0, 40).trim();
+    if (!id || !type) continue;
+    const text = String(record.text ?? '').slice(0, 800);
+    const level = String(record.level ?? '').slice(0, 4);
+    if (type === 'heading' && level !== 'h1') sectionKey = sectionKeyOf(text);
+    blocks.push({ id, type, text, level, sectionKey });
+  }
+  return blocks;
+}
+
+/** Section archetypes the frontend derived from the template's guidance. */
+function readArchetypes(input: unknown): Record<string, string> {
+  const archetypes: Record<string, string> = {};
+  if (!Array.isArray(input)) return archetypes;
+  for (const raw of input.slice(0, 40)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const record = raw as Record<string, unknown>;
+    const key = sectionKeyOf(String(record.key ?? ''));
+    const archetype = String(record.archetype ?? '')
+      .toLowerCase()
+      .slice(0, 24);
+    if (key && /^[a-z]+$/.test(archetype)) archetypes[key] = archetype;
+  }
+  return archetypes;
+}
+
+function readImageUrls(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const urls: string[] = [];
+  for (const raw of input.slice(0, 12)) {
+    const value = String(raw ?? '').trim();
+    if (!/^https?:\/\//i.test(value)) continue;
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') urls.push(parsed.toString());
+    } catch {
+      continue;
+    }
+  }
+  return Array.from(new Set(urls));
 }
 
 organize.post('/', async (c) => {
@@ -166,7 +222,35 @@ organize.post('/', async (c) => {
         typeof body.template?.name === 'string' ? body.template.name.slice(0, 200) : undefined,
       section_guides: sectionGuides,
     };
-    const sections = organizeSections(organizerInput);
+    const deterministicSections = organizeSections(organizerInput);
+    // Revercue Bot decides where the researched material belongs. It is an
+    // organizer: it may restructure supplied facts, never add new ones, and
+    // the deterministic copy remains the fallback for every section it skips.
+    const bot = await organizeWithBot({
+      env: c.env,
+      userId: uid,
+      documentType: organizerInput.document_type === 'contract' ? 'contract' : 'proposal',
+      templateName: organizerInput.template_name,
+      templatePurpose:
+        typeof body.template?.use_case === 'string'
+          ? body.template.use_case.slice(0, 400)
+          : typeof body.template?.category === 'string'
+            ? body.template.category.slice(0, 400)
+            : undefined,
+      industry,
+      service,
+      tone: organizerInput.tone,
+      sections: requested,
+      guides: sectionGuides,
+      archetypes: readArchetypes(body.template?.sections_meta),
+      organizer: organizerInput,
+      deterministic: deterministicSections,
+      blocks: readBlocks(body.document?.blocks),
+      images: readImageUrls(body.research?.images ?? body.images),
+      timeline: organizerInput.timeline,
+      packages,
+    });
+    const sections = bot.sections;
     const sectionChecks = checkSections(organizerInput, sections);
 
     // Keep the organised copy on the result as well, so a caller that only
@@ -188,6 +272,13 @@ organize.post('/', async (c) => {
       sectionChecks.some((check) => check.status === 'needs_information')
         ? 'Some sections need information the brief did not supply; they are listed in section_checks and were not filled with invented content.'
         : null,
+      bot.fallbackReason === 'ai_not_configured'
+        ? 'Cloud organization is not configured on this deployment (ZAI_API_KEY is missing), so deterministic organization was used.'
+        : null,
+      bot.fallbackReason === 'ai_unavailable' || bot.fallbackReason === 'invalid_output'
+        ? 'The cloud organizer could not be used for this draft, so deterministic organization was used instead.'
+        : null,
+      ...bot.notes,
     ].filter(Boolean);
     // The template's own requirements are reported alongside the brief-level
     // gaps, so the author sees everything that is still missing in one place.
@@ -212,8 +303,22 @@ organize.post('/', async (c) => {
       sections,
       notes_used: notes.length,
       tone: String(body.tone ?? fixed?.tone ?? 'formal'),
+      // The visual plan the organizer produced. The frontend resolves these
+      // through the existing asset service; charts and diagrams already carry
+      // the only real data there is, and images are existing research assets.
+      visual_requests: bot.visualRequests,
       provenance: {
-        source: 'deterministic_patterns',
+        source: bot.usedGlm ? 'glm_organized' : 'deterministic_patterns',
+        bot: {
+          used_glm: bot.usedGlm,
+          model: bot.model ?? null,
+          fallback_reason: bot.fallbackReason ?? null,
+          placements: bot.placements,
+          removed_claims: bot.removedClaims.slice(0, 5),
+          missing: bot.missing.slice(0, 8),
+          queue_waited_ms: bot.queueWaitedMs ?? null,
+          notes: bot.notes,
+        },
         client_specific_notes: clientSpecificNotes.length,
         background_notes: backgroundNotes.length,
         warnings,

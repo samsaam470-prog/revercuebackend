@@ -108,6 +108,28 @@ export interface Bindings {
   ENVIRONMENT?: string;
 
   // ---------------------------------------------------------------------------
+  // Z.AI GLM-4.7-Flash (server-side only)
+  // ---------------------------------------------------------------------------
+  /** Z.AI API key. Secret: `wrangler secret put ZAI_API_KEY`. Never sent to a browser. */
+  ZAI_API_KEY?: string;
+  /** Optional override, restricted to the official api.z.ai origin in the client. */
+  ZAI_BASE_URL?: string;
+  /** Per-attempt timeout for one GLM request, in milliseconds. */
+  ZAI_TIMEOUT_MS?: string;
+  /** Sequential retries for a 429/5xx inside the same queue slot. */
+  ZAI_MAX_RETRIES?: string;
+  /** The single durable queue that serialises every GLM request. */
+  AI_QUEUE?: DurableObjectNamespace;
+  /** Maximum requests allowed to wait behind the one in flight. */
+  AI_QUEUE_MAX_WAITING?: string;
+  /** Maximum waiting/processing requests one user may hold. */
+  AI_QUEUE_MAX_PENDING_PER_USER?: string;
+  /** Hard limit for one queued GLM request. */
+  AI_JOB_TIMEOUT_MS?: string;
+  /** How long a finished job's result stays available to poll. */
+  AI_QUEUE_RETENTION_MS?: string;
+
+  // ---------------------------------------------------------------------------
   // Public proposal demo (Hugging Face Space)
   // ---------------------------------------------------------------------------
   /** NaraRouter key. Historical name; the value is a NaraRouter key. Secret. */

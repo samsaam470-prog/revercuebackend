@@ -7,6 +7,16 @@ binding = "DB"
 database_name = "revercue-db"
 database_id = "60b39623-1fdc-4722-967d-ed36a82623b9"
 
+# One Durable Object serialises every GLM request in the account. See
+# src/durable/ai-queue.ts. SQLite-backed so it runs on any plan.
+[[durable_objects.bindings]]
+name = "AI_QUEUE"
+class_name = "AiQueue"
+
+[[migrations]]
+tag = "v1-ai-queue"
+new_sqlite_classes = ["AiQueue"]
+
 # Public demo keyless provider: used only while no NaraRouter secret is set, so
 # the Hugging Face Space keeps working. NaraRouter takes over the moment
 # OPENROUTER_API_KEY exists.
@@ -32,6 +42,17 @@ ALLOWED_ORIGINS = "https://revercue.co.uk,https://revercue.pages.dev,https://www
 API_BASE_URL = "https://api.revercue.co.uk"
 OPENMAIL_INBOX_ID = "b4b57d33-68fc-4227-8a0a-4ca47f56c4cd"
 TURSO_URL = "libsql://revercue-auth-revercue.aws-ap-south-1.turso.io"
+
+# Z.AI GLM-4.7-Flash. The API key is a secret, never a var:
+#   wrangler secret put ZAI_API_KEY
+# The model is fixed in code; there is no paid fallback model.
+ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
+ZAI_TIMEOUT_MS = "25000"
+ZAI_MAX_RETRIES = "3"
+AI_QUEUE_MAX_WAITING = "20"
+AI_QUEUE_MAX_PENDING_PER_USER = "2"
+AI_JOB_TIMEOUT_MS = "45000"
+AI_QUEUE_RETENTION_MS = "600000"
 
 # AuthAction (non-secret identifiers only; the tenant is public metadata).
 AUTHACTION_ISSUER = "https://revercue.in.authaction.com"
@@ -89,6 +110,13 @@ ALLOWED_ORIGINS = "https://revercue.co.uk,https://revercue.pages.dev,https://www
 API_BASE_URL = "https://api.revercue.co.uk"
 OPENMAIL_INBOX_ID = "b4b57d33-68fc-4227-8a0a-4ca47f56c4cd"
 TURSO_URL = "libsql://revercue-auth-revercue.aws-ap-south-1.turso.io"
+ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
+ZAI_TIMEOUT_MS = "25000"
+ZAI_MAX_RETRIES = "3"
+AI_QUEUE_MAX_WAITING = "20"
+AI_QUEUE_MAX_PENDING_PER_USER = "2"
+AI_JOB_TIMEOUT_MS = "45000"
+AI_QUEUE_RETENTION_MS = "600000"
 AUTHACTION_ISSUER = "https://revercue.in.authaction.com"
 AUTHACTION_AUDIENCE = "revercue-api.samsaam470.workers.dev"
 AUTHACTION_CLIENT_ID = "OXJC1YmE3BwYU03xKfrMblC2F8hr9AC4"

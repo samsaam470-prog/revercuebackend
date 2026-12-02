@@ -25,6 +25,8 @@ export interface VisualRequestInput {
   section_id?: string;
   afterBlockId?: string;
   data?: unknown;
+  /** Why the organizer chose this placement; carried into the block's metadata. */
+  reason?: string;
 }
 
 export interface ChartSpec {
@@ -58,6 +60,7 @@ export interface ResolvedVisual {
   svg?: string;
   chart?: ChartSpec;
   diagram?: DiagramSpec;
+  reason?: string;
 }
 
 export interface RejectedVisual {
@@ -117,7 +120,14 @@ export function validateRequests(requests: unknown): { valid: VisualRequestInput
     }
     const afterBlockId = cleanText(raw.afterBlockId ?? raw.section_id, 120) || undefined;
     const sectionId = cleanText(raw.section_id ?? raw.afterBlockId, 120) || undefined;
-    valid.push({ type, query, section_id: sectionId, afterBlockId, data: (raw as any).data });
+    valid.push({
+      type,
+      query,
+      section_id: sectionId,
+      afterBlockId,
+      data: (raw as any).data,
+      reason: cleanText(raw.reason, 160) || undefined,
+    });
   }
   return { valid, rejected };
 }
@@ -204,7 +214,12 @@ function attributionOf(image: ImageAttribution): string | null {
 }
 
 async function resolveOne(request: VisualRequestInput): Promise<ResolvedVisual | null> {
-  const base = { query: request.query, section_id: request.section_id, afterBlockId: request.afterBlockId };
+  const base = {
+    query: request.query,
+    section_id: request.section_id,
+    afterBlockId: request.afterBlockId,
+    reason: request.reason,
+  };
 
   if (request.type === 'image') {
     const provided = isRecord(request.data) ? request.data.url : undefined;

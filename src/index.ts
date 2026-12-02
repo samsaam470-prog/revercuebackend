@@ -21,6 +21,7 @@ import adminRouter from './routes/admin';
 import adminActionsRouter from './routes/admin-actions';
 import extractRouter from './routes/extract';
 import organizeRouter from './routes/organize';
+import aiRouter from './routes/ai';
 import summaryRouter from './routes/summary';
 import marketingRouter from './routes/marketing';
 import demoRouter from './routes/demo';
@@ -30,6 +31,11 @@ import { runPublishCron } from './cron/publish';
 import { newReferenceCode } from './utils/http';
 import collaborationRouter from './routes/collaboration';
 import { purgeExpiredChat } from './services/collaboration-chat';
+import { AiQueue } from './durable/ai-queue';
+import { GLM_MODEL } from './services/glm';
+
+// Durable Object class used by the AI_QUEUE binding (see wrangler.toml).
+export { AiQueue };
 
 const app = new Hono<{ Bindings: Bindings }>();
 
@@ -78,6 +84,9 @@ app.get('/api/health', (c) =>
       legacy_auth: (c.env.ALLOW_LEGACY_AUTH ?? 'true').toLowerCase() !== 'false',
       email_configured: Boolean((c.env.COOPER_API_KEY && c.env.COOPER_INBOX_ID) || (c.env.OPENMAIL_API_KEY && c.env.OPENMAIL_INBOX_ID)),
       signing_links: Boolean(c.env.SIGNING_LINK_SECRET),
+      ai: Boolean(c.env.ZAI_API_KEY),
+      ai_queue: Boolean(c.env.AI_QUEUE),
+      ai_model: GLM_MODEL,
     },
   })
 );
@@ -103,6 +112,9 @@ app.route('/api/admin', adminActionsRouter);
 app.route('/api/demo', demoRouter);
 app.route('/api/extract', extractRouter);
 app.route('/api/organize', organizeRouter);
+// Authenticated ask-helper + document AI jobs. All GLM traffic goes through
+// the one durable sequential queue; the browser never sees the API key.
+app.route('/api/ai', aiRouter);
 app.route('/api/summary', summaryRouter);
 // Shareable Builder + Offline Builder (Scale only; service decides authority).
 app.route('/api/collaboration', collaborationRouter);
