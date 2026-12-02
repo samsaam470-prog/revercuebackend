@@ -27,7 +27,40 @@ export interface OrganizerPackage {
   description?: string;
 }
 
-import { draftSectionCopy } from './section-copy';
+import {
+  draftFromGuide,
+  draftSectionCopy,
+  type GuideCopyInput,
+  type SectionCopyContext,
+} from './section-copy';
+
+/**
+ * One section's guidance, exactly as the template sent it. The writer follows
+ * it, and the quality checks below use the same object, so the copy and the
+ * review can never disagree about what the section was meant to contain.
+ */
+export interface SectionGuideInput {
+  key: string;
+  title?: string;
+  purpose?: string;
+  objective?: string;
+  include?: string[];
+  avoid?: string[];
+  expects?: string[];
+  never_invent?: string[];
+  min_length?: number;
+  requires?: { field?: string; label?: string }[];
+  visual_allowed?: string[];
+  visual_preferred?: string;
+}
+
+export interface SectionCheck {
+  key: string;
+  title: string;
+  status: 'complete' | 'needs_information' | 'review';
+  missing: string[];
+  notes: string[];
+}
 
 export interface OrganizerInput {
   client_name?: string;
@@ -48,9 +81,54 @@ export interface OrganizerInput {
   packages?: OrganizerPackage[];
   /** The contract's own scope clause. It is first-hand wording, not research. */
   scope?: string;
+  /** First-hand commercial and legal details, when the author supplied them. */
+  payment_terms?: string;
+  parties?: string;
+  jurisdiction?: string;
+  revisions?: string;
+  cancellation?: string;
   /** Which library the template came from, so clause copy is framed correctly. */
   document_type?: 'proposal' | 'contract';
   template_name?: string;
+  /** The selected template's own section guidance. */
+  section_guides?: SectionGuideInput[];
+}
+
+/** Guides keyed by normalised section key, tolerating the section title. */
+function guideMap(guides?: SectionGuideInput[]): Map<string, SectionGuideInput> {
+  const map = new Map<string, SectionGuideInput>();
+  for (const guide of guides ?? []) {
+    const key = normaliseSection(String(guide?.key ?? guide?.title ?? ''));
+    if (!key) continue;
+    map.set(key, guide);
+    const title = guide?.title ? normaliseSection(String(guide.title)) : '';
+    if (title && !map.has(title)) map.set(title, guide);
+  }
+  return map;
+}
+
+/** What the author supplied, so a section is only marked complete when it can be. */
+export function suppliedInformation(input: OrganizerInput): Record<string, boolean> {
+  const packages = input.packages ?? [];
+  const withPrice = packages.some((item) => typeof item.price === 'number' && Number.isFinite(item.price));
+  return {
+    client_name: Boolean(clean(input.client_name ?? '')) && input.client_name !== 'the client',
+    business_name: Boolean(clean(input.business_name ?? '')),
+    problem: Boolean(clean(input.problem ?? '')),
+    service: Boolean(clean(input.service ?? '')),
+    industry: Boolean(clean(input.industry ?? '')),
+    target_audience: Boolean(clean(input.target_audience ?? '')),
+    scope: Boolean(String(input.scope ?? '').trim()) || deliverableLines(packages).length > 0,
+    deliverables: deliverableLines(packages).length > 0,
+    timeline: Boolean(clean(input.timeline ?? '')),
+    cta: Boolean(clean(input.cta ?? '')),
+    pricing: withPrice,
+    payment_terms: Boolean(clean(input.payment_terms ?? '')),
+    parties: Boolean(clean(input.parties ?? '')) || (Boolean(clean(input.client_name ?? '')) && Boolean(clean(input.business_name ?? ''))),
+    jurisdiction: Boolean(clean(input.jurisdiction ?? '')),
+    revisions: Boolean(clean(input.revisions ?? '')),
+    cancellation: Boolean(clean(input.cancellation ?? '')),
+  };
 }
 
 const ALIASES: Record<string, string> = {
@@ -242,9 +320,11 @@ export function organizeSections(input: OrganizerInput): Record<string, string> 
     : specific;
   const sections = Array.isArray(input.sections) ? input.sections : [];
   const output: Record<string, string> = {};
+  const guides = guideMap(input.section_guides);
 
   for (const section of sections) {
     const key = normaliseSection(section);
+    const guide = guides.get(key);
     const note = pickNote(narrativeNotes, section);
     const noteCopy = note ? sentences(note.body ?? '', 2) : '';
     let copy = '';
@@ -292,7 +372,7 @@ export function organizeSections(input: OrganizerInput): Record<string, string> 
       // Template-specific sections: drafted from the brief, with anything that
       // needs a commercial or legal decision left for the author to complete.
       // Client research is never repurposed as a clause.
-      copy = draftSectionCopy(key, {
+      const context: SectionCopyContext = {
         client,
         businessName,
         businessWebsite,
@@ -315,7 +395,11 @@ export function organizeSections(input: OrganizerInput): Record<string, string> 
           .join(', '),
         documentType: input.document_type === 'contract' ? 'contract' : 'proposal',
         templateName: input.template_name,
-      });
+      };
+      // A bespoke writer first. When the template introduced a section name the
+      // writers do not know, the section's own guidance selects the supplied
+      // facts it needs rather than leaving the author with a placeholder.
+      copy = draftSectionCopy(key, context) || draftFromGuide(guide, context, section);
     }
 
     const finalCopy = uniqueSentences(copy).trim();
@@ -323,4 +407,84 @@ export function organizeSections(input: OrganizerInput): Record<string, string> 
   }
 
   return output;
+}
+
+const MONEY = /[$£€]\s?\d[\d,.]*/;
+
+/**
+ * The content quality check for a finished draft.
+ *
+ * It never rewrites anything: it reports which sections are complete, which
+ * need information the author has not supplied, and which need a human read.
+ * A section is only "complete" when its guidance says its information is
+ * present, so a missing price or an undecided jurisdiction is visible before
+ * the document is shared.
+ */
+export function checkSections(input: OrganizerInput, copy: Record<string, string>): SectionCheck[] {
+  const guides = guideMap(input.section_guides);
+  const available = suppliedInformation(input);
+  const sections = Array.isArray(input.sections) ? input.sections : [];
+  const checks: SectionCheck[] = [];
+  const seenCopy = new Map<string, string>();
+
+  for (const title of sections) {
+    const key = normaliseSection(title);
+    const guide = guides.get(key);
+    const text = String(copy[key] ?? '').trim();
+    const missing: string[] = [];
+    const notes: string[] = [];
+    let status: SectionCheck['status'] = 'complete';
+
+    for (const requirement of guide?.requires ?? []) {
+      const field = String(requirement.field ?? '').trim();
+      const label = clean(requirement.label ?? field);
+      if (field && label && available[field] === false) missing.push(label);
+    }
+
+    // Every reason is recorded, then the status is the most serious one.
+    const needsInformation: string[] = [];
+    const forReview: string[] = [];
+
+    if (!text) needsInformation.push('No copy could be written from the supplied brief.');
+    if (missing.length) {
+      needsInformation.push(`The brief does not yet supply the ${missing.join(', ')} this section needs.`);
+    }
+    if (text) {
+      // A bracketed decision is deliberate: the author still has to fill it in.
+      const bracketed = (text.match(/\[[^\]]{2,60}\]/g) ?? []).length;
+      if (bracketed > 0) needsInformation.push(`${bracketed} decision(s) still marked in square brackets.`);
+
+      const expects = (guide?.expects ?? []).map((entry) => String(entry).toLowerCase());
+      if (expects.includes('amount') && !available.pricing && MONEY.test(text)) {
+        forReview.push('Contains an amount that does not match any price in the brief.');
+      }
+      if (expects.includes('dates') && !available.timeline) {
+        forReview.push('No timeline was supplied, so the dates must be confirmed.');
+      }
+      const minLength = Number(guide?.min_length ?? 0);
+      if (Number.isFinite(minLength) && minLength > 0 && text.length < minLength) {
+        forReview.push(`Shorter than the ${minLength}-character guidance for this section.`);
+      }
+      const fingerprint = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').slice(0, 100);
+      const previous = fingerprint ? seenCopy.get(fingerprint) : undefined;
+      if (fingerprint && previous) {
+        forReview.push(`Repeats the copy written for "${previous}".`);
+      } else if (fingerprint) {
+        seenCopy.set(fingerprint, title);
+      }
+    }
+
+    if (needsInformation.length) {
+      status = 'needs_information';
+      notes.push(...needsInformation);
+    }
+    if (forReview.length) {
+      if (status !== 'needs_information') status = 'review';
+      notes.push(...forReview);
+    }
+
+    checks.push({ key, title, status, missing, notes });
+  }
+
+  return checks;
 }

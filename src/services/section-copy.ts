@@ -1660,3 +1660,72 @@ export function hasSectionCopy(key: string): boolean {
   const name = ALIASED[key] ?? key;
   return Boolean(PROPOSAL_COPY[name] ?? CONTRACT_COPY[name]);
 }
+
+/** The section guidance the writer reads, exactly as the template sent it. */
+export interface GuideCopyInput {
+  key?: string;
+  title?: string;
+  purpose?: string;
+  objective?: string;
+  include?: string[];
+  avoid?: string[];
+  expects?: string[];
+  requires?: { field?: string; label?: string }[];
+}
+
+/**
+ * Copy for a section the bespoke writers do not know, selected from the
+ * section's own guidance.
+ *
+ * It uses only information the author supplied or the brief already contains.
+ * It never invents the decision the section exists to record: when no relevant
+ * information was supplied it returns an empty string, so the document keeps
+ * its editable prompt instead of receiving filler.
+ */
+export function draftFromGuide(
+  guide: GuideCopyInput | undefined,
+  context: SectionCopyContext,
+  sectionTitle?: string,
+): string {
+  if (!guide) return '';
+  const objective = clean(guide.objective ?? guide.purpose ?? '');
+  const title = clean(guide.title ?? sectionTitle ?? '').toLowerCase();
+  const expects = (guide.expects ?? []).map((entry) => String(entry).toLowerCase());
+  const facts: string[] = [];
+  const add = (value: string) => {
+    const entry = clean(value);
+    if (entry && !facts.includes(entry)) facts.push(entry);
+  };
+
+  const wantsOutputs =
+    expects.includes('facts') || /scope|deliver|output|included|services in scope/i.test(objective);
+  if (wantsOutputs && context.deliverables.length) {
+    add(`The outputs supplied for ${title || 'this section'} are ${list(context.deliverables.slice(0, 4))}.`);
+  }
+  if (!facts.length && context.scopeClause && /scope|included|work/i.test(objective)) {
+    add(sentence(context.scopeClause));
+  }
+  if (context.timeline && (expects.includes('dates') || /timeline|schedule|stage|date|sequence/i.test(objective))) {
+    add(`The timeline supplied is ${sentence(context.timeline)}`);
+  }
+  if (context.packagesNote && (expects.includes('amount') || /price|fee|cost|budget|payment|invest|commercial/i.test(objective))) {
+    add(`The packages supplied are ${context.packagesNote}.`);
+  }
+  if (context.audience && /audience|reader|people|participant|candidate/i.test(objective)) {
+    add(`The work is aimed at ${context.audience.replace(/[.]+$/, '')}.`);
+  }
+  if (context.problem && /problem|challenge|situation|finding|current position/i.test(objective)) {
+    add(`The situation described in the brief is ${sentence(context.problem)}`);
+  }
+  if (context.service && /service|system|integrat|platform|process|delivery/i.test(objective)) {
+    add(`The engagement covers ${sentence(context.service)}`);
+  }
+
+  if (!facts.length) return '';
+  const asks = (guide.requires ?? [])
+    .map((requirement) => clean(requirement.label ?? ''))
+    .filter(Boolean)
+    .slice(0, 2);
+  const closing = asks.length ? ` Add ${list(asks)} before this section is final.` : '';
+  return `${facts.join(' ')}${closing}`.trim();
+}

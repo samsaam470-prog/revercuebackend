@@ -1,12 +1,70 @@
 import { Hono } from 'hono';
 import { fixWithPatterns } from '../services/patterns';
-import { organizeSections, normaliseSection } from '../services/organizer';
+import { checkSections, organizeSections, normaliseSection, type SectionGuideInput } from '../services/organizer';
 import { resolveVisuals } from '../services/visuals';
 import { userAuthMiddleware } from '../middleware/user-auth';
 import type { Bindings } from '../types';
 
 const organize = new Hono<{ Bindings: Bindings }>();
 organize.use('*', userAuthMiddleware);
+
+const VISUAL_TYPES = new Set(['image', 'icon', 'chart', 'diagram', 'svg']);
+const EXPECTATIONS = new Set(['amount', 'dates', 'steps', 'facts', 'obligations', 'names']);
+
+function stringList(value: unknown, max: number, itemMax: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, max)
+    .map((entry) => String(entry ?? '').slice(0, itemMax).trim())
+    .filter(Boolean);
+}
+
+/**
+ * The template's section guidance, validated like any other client input. A
+ * malformed guide is dropped rather than trusted, and the writer falls back to
+ * the deterministic patterns it already had.
+ */
+function readGuides(input: unknown): SectionGuideInput[] {
+  if (!Array.isArray(input)) return [];
+  const guides: SectionGuideInput[] = [];
+  for (const raw of input.slice(0, 30)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const record = raw as Record<string, unknown>;
+    const key = String(record.key ?? '').slice(0, 100).trim();
+    if (!key) continue;
+    const requires = Array.isArray(record.requires)
+      ? record.requires
+          .slice(0, 6)
+          .map((entry) => {
+            const item = (entry ?? {}) as Record<string, unknown>;
+            return {
+              field: String(item.field ?? '').slice(0, 40).trim(),
+              label: String(item.label ?? '').slice(0, 80).trim(),
+            };
+          })
+          .filter((entry) => entry.field && entry.label)
+      : [];
+    guides.push({
+      key,
+      title: record.title ? String(record.title).slice(0, 200) : undefined,
+      purpose: record.purpose ? String(record.purpose).slice(0, 400) : undefined,
+      objective: record.objective ? String(record.objective).slice(0, 600) : undefined,
+      include: stringList(record.include, 8, 160),
+      avoid: stringList(record.avoid, 8, 160),
+      expects: stringList(record.expects, 6, 24).filter((entry) => EXPECTATIONS.has(entry)),
+      never_invent: stringList(record.never_invent, 8, 120),
+      min_length: Number.isFinite(Number(record.min_length))
+        ? Math.max(0, Math.min(4000, Number(record.min_length)))
+        : undefined,
+      requires,
+      visual_allowed: stringList(record.visual_allowed, 5, 12).filter((entry) => VISUAL_TYPES.has(entry)),
+      visual_preferred: VISUAL_TYPES.has(String(record.visual_preferred))
+        ? String(record.visual_preferred)
+        : undefined,
+    });
+  }
+  return guides;
+}
 
 organize.post('/', async (c) => {
   const uid = (c.get('user' as never) as any).sub;
@@ -43,6 +101,9 @@ organize.post('/', async (c) => {
   const requested: string[] = Array.isArray(body.sections)
     ? body.sections.slice(0, 24).map((section: unknown) => String(section).trim().slice(0, 100)).filter(Boolean)
     : [];
+  // The chosen template's own guidance: what each section must achieve, the
+  // information it needs, and what it may never invent.
+  const sectionGuides = readGuides(body.template?.section_guides ?? body.section_guides);
 
   try {
     // Patterns are optional context. If the learner fails, the section copy
@@ -70,7 +131,7 @@ organize.post('/', async (c) => {
       fixed = { tone: String(body.tone ?? 'formal') };
     }
 
-    const sections = organizeSections({
+    const organizerInput = {
       client_name: body.client_name ? String(body.client_name).slice(0, 200) : undefined,
       business_name: body.business_name ? String(body.business_name).slice(0, 200) : undefined,
       business_website: body.business_website ? String(body.business_website).slice(0, 500) : undefined,
@@ -81,26 +142,39 @@ organize.post('/', async (c) => {
       sections: requested,
       notes,
       facts,
-      problem: brief.problem ?? body.problem,
-      target_audience: brief.target_audience ?? body.target_audience,
-      timeline: brief.timeline ?? body.timeline,
-      cta: brief.cta ?? body.cta,
-      scope: brief.scope ?? body.scope,
+      problem: brief.problem ? String(brief.problem).slice(0, 1200) : body.problem ? String(body.problem).slice(0, 1200) : undefined,
+      target_audience: brief.target_audience
+        ? String(brief.target_audience).slice(0, 300)
+        : body.target_audience
+          ? String(body.target_audience).slice(0, 300)
+          : undefined,
+      timeline: brief.timeline ? String(brief.timeline).slice(0, 600) : body.timeline ? String(body.timeline).slice(0, 600) : undefined,
+      cta: brief.cta ? String(brief.cta).slice(0, 400) : body.cta ? String(body.cta).slice(0, 400) : undefined,
+      scope: brief.scope ? String(brief.scope).slice(0, 4000) : body.scope ? String(body.scope).slice(0, 4000) : undefined,
+      payment_terms: brief.payment_terms ? String(brief.payment_terms).slice(0, 1200) : undefined,
+      parties: brief.parties ? String(brief.parties).slice(0, 600) : undefined,
+      jurisdiction: brief.jurisdiction ? String(brief.jurisdiction).slice(0, 200) : undefined,
+      revisions: brief.revisions ? String(brief.revisions).slice(0, 600) : undefined,
+      cancellation: brief.cancellation ? String(brief.cancellation).slice(0, 800) : undefined,
       packages,
-      document_type:
+      document_type: (
         body.document_type === 'contract' || body.template?.type === 'contract'
           ? 'contract'
-          : 'proposal',
+          : 'proposal'
+      ) as 'proposal' | 'contract',
       template_name:
         typeof body.template?.name === 'string' ? body.template.name.slice(0, 200) : undefined,
-    });
+      section_guides: sectionGuides,
+    };
+    const sections = organizeSections(organizerInput);
+    const sectionChecks = checkSections(organizerInput, sections);
 
     // Keep the organised copy on the result as well, so a caller that only
     // reads `result` still gets the writing and not just the pattern fixes.
     const clientSpecificNotes = notes.filter((note: any) => note.kind === 'client' || (!note.kind && !['wikipedia', 'duckduckgo'].includes(String(note.source ?? '').toLowerCase())));
     const backgroundNotes = notes.filter((note: any) => note.kind === 'background' || note.kind === 'web' || ['wikipedia', 'duckduckgo'].includes(String(note.source ?? '').toLowerCase()));
     const includesSection = (key: string) => requested.some((section) => normaliseSection(section) === key);
-    const missingInformation = [
+    const missingInformationFromBrief = [
       !body.client_name ? 'client name' : null,
       includesSection('introduction') && !body.service ? 'service description' : null,
       includesSection('introduction') && !brief.problem ? 'client problem or goal' : null,
@@ -111,7 +185,26 @@ organize.post('/', async (c) => {
     const warnings = [
       clientSpecificNotes.length === 0 ? 'No client-specific research was available; generated copy relies on the supplied brief and deterministic patterns.' : null,
       backgroundNotes.length > 0 ? 'Industry/background research is treated as context and is not presented as a verified fact about the client.' : null,
+      sectionChecks.some((check) => check.status === 'needs_information')
+        ? 'Some sections need information the brief did not supply; they are listed in section_checks and were not filled with invented content.'
+        : null,
     ].filter(Boolean);
+    // The template's own requirements are reported alongside the brief-level
+    // gaps, so the author sees everything that is still missing in one place.
+    const missingInformation = Array.from(
+      new Set([
+        ...missingInformationFromBrief,
+        ...sectionChecks.flatMap((check) => check.missing),
+      ]),
+    );
+    const quality = {
+      complete: sectionChecks.filter((check) => check.status === 'complete').length,
+      needs_information: sectionChecks.filter((check) => check.status === 'needs_information').length,
+      review: sectionChecks.filter((check) => check.status === 'review').length,
+      repeated: sectionChecks
+        .filter((check) => check.notes.some((note) => note.startsWith('Repeats')))
+        .map((check) => check.title),
+    };
 
     return c.json({
       success: true,
@@ -125,6 +218,8 @@ organize.post('/', async (c) => {
         background_notes: backgroundNotes.length,
         warnings,
         missing_information: missingInformation,
+        section_checks: sectionChecks,
+        quality,
         template:
           body.template && typeof body.template === 'object'
             ? {
