@@ -22,6 +22,8 @@ import adminActionsRouter from './routes/admin-actions';
 import extractRouter from './routes/extract';
 import organizeRouter from './routes/organize';
 import aiRouter from './routes/ai';
+import { publicRouter as intelligencePublicRouter } from './routes/intelligence';
+import { adminRouter as intelligenceAdminRouter } from './routes/intelligence-admin';
 import summaryRouter from './routes/summary';
 import marketingRouter from './routes/marketing';
 import demoRouter from './routes/demo';
@@ -115,6 +117,8 @@ app.route('/api/organize', organizeRouter);
 // Authenticated ask-helper + document AI jobs. All GLM traffic goes through
 // the one durable sequential queue; the browser never sees the API key.
 app.route('/api/ai', aiRouter);
+app.route('/api/intelligence', intelligencePublicRouter);
+app.route('/api/admin/intelligence', intelligenceAdminRouter);
 app.route('/api/summary', summaryRouter);
 // Shareable Builder + Offline Builder (Scale only; service decides authority).
 app.route('/api/collaboration', collaborationRouter);
